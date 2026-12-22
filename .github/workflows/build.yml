@@ -48,13 +48,39 @@ jobs:
           echo "KERNEL_SHA=$(git -C kernel rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "KERNEL_SUBJECT=$(git -C kernel log -1 --format=%s)" >> "$GITHUB_ENV"
 
+      - name: Check upstream BakaSU commit
+        if: github.event_name == 'schedule'
+        env:
+          BAKASU_REF: ${{ inputs.bakasu_ref }}
+        run: |
+          git clone --filter=blob:none --sparse "${BAKASU_REPO}" kernel/KernelSU
+          (
+            cd kernel/KernelSU
+            if [ -n "${BAKASU_REF}" ]; then
+              git checkout "${BAKASU_REF}"
+            fi
+            git sparse-checkout set kernel docs uapi
+          )
+          echo "BAKASU_SHA=$(git -C kernel/KernelSU rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Skip if upstream unchanged (scheduled runs only)
+        if: github.event_name == 'schedule'
+        run: |
+          LAST_BODY="$(gh release view --json body -q .body 2>/dev/null || true)"
+          if echo "${LAST_BODY}" | grep -qF "${KERNEL_SHA}" && echo "${LAST_BODY}" | grep -qF "${BAKASU_SHA}"; then
+            echo "上游 pix106 内核 (${KERNEL_SHA:0:12}) 与 BakaSU (${BAKASU_SHA:0:12}) 均无更新，跳过本次编译与发版"
+            echo "SKIP_BUILD=1" >> "$GITHUB_ENV"
+          fi
+
       - name: Build BakaSU kernel + AnyKernel3 zip
+        if: env.SKIP_BUILD != '1'
         env:
           BAKASU_REF: ${{ inputs.bakasu_ref }}
         run: |
           bash scripts/build.sh "$PWD/kernel" "$PWD/build-out" "$PWD/${ZIP_NAME}"
 
       - name: Download matching BakaSU manager APK (arm64-v8a)
+        if: env.SKIP_BUILD != '1'
         run: |
           APK_URL="$(gh api repos/Baka-SU/BakaSU/releases/latest \
             --jq '.assets[] | select(.name | test("arm64-v8a-release.apk$")) | select(.name | contains("wear") | not) | .browser_download_url' | head -n1)"
@@ -69,6 +95,7 @@ jobs:
           sha256sum "${APK_NAME}"
 
       - name: Collect build metadata
+        if: env.SKIP_BUILD != '1'
         run: |
           echo "BAKASU_SHA=$(git -C kernel/KernelSU rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "BAKASU_SUBJECT=$(git -C kernel/KernelSU log -1 --format=%s)" >> "$GITHUB_ENV"
@@ -77,6 +104,7 @@ jobs:
           echo "TAG=clover-bakasu-$(date -u +%Y%m%d-%H%M)-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
       - name: Publish release
+        if: env.SKIP_BUILD != '1'
         run: |
           cat > release-notes.md <<EOF
           ## clover (Mi Pad 4) 动态分区内核 — BakaSU + Droidspaces
