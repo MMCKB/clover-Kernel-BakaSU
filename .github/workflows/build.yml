@@ -1,0 +1,110 @@
+name: Build clover BakaSU + Droidspaces kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: 'pix106 kernel ref (branch/tag/commit)'
+        required: false
+        default: 'main'
+      bakasu_ref:
+        description: 'BakaSU ref (branch/tag/commit, empty = latest main)'
+        required: false
+        default: ''
+  schedule:
+    # 每 7 天 UTC 20:00 (北京时间 04:00) 自动触发一次
+    - cron: '0 20 */7 * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: clover-bakasu-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      KERNEL_REPO: https://github.com/pix106/android_kernel_xiaomi_sdm660_southwest-ng.git
+      BAKASU_REPO: https://github.com/Baka-SU/BakaSU.git
+      ZIP_NAME: clover-SouthWest-NG-0.25.1-mmckb-BakaSU-dynamic-4.19.325-cip137.zip
+    steps:
+      - name: Checkout CI repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-14 lld-14 llvm-14 cpio bc bison flex libelf-dev \
+            libssl-dev zlib1g-dev zip unzip python3 ca-certificates
+
+      - name: Clone pix106 kernel
+        run: |
+          REF="${{ inputs.kernel_ref || 'main' }}"
+          git clone --depth 1 --branch "${REF}" "${KERNEL_REPO}" kernel
+          echo "KERNEL_SHA=$(git -C kernel rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "KERNEL_SUBJECT=$(git -C kernel log -1 --format=%s)" >> "$GITHUB_ENV"
+
+      - name: Build BakaSU kernel + AnyKernel3 zip
+        env:
+          BAKASU_REF: ${{ inputs.bakasu_ref }}
+        run: |
+          bash scripts/build.sh "$PWD/kernel" "$PWD/build-out" "$PWD/${ZIP_NAME}"
+
+      - name: Download matching BakaSU manager APK (arm64-v8a)
+        run: |
+          APK_URL="$(gh api repos/Baka-SU/BakaSU/releases/latest \
+            --jq '.assets[] | select(.name | test("arm64-v8a-release.apk$")) | select(.name | contains("wear") | not) | .browser_download_url' | head -n1)"
+          if [ -z "${APK_URL}" ]; then
+            echo "::error::No arm64-v8a release APK found in Baka-SU/BakaSU latest release"
+            exit 1
+          fi
+          APK_NAME="$(basename "${APK_URL}")"
+          echo "Manager APK: ${APK_URL}"
+          curl -fL -o "${APK_NAME}" "${APK_URL}"
+          echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
+          sha256sum "${APK_NAME}"
+
+      - name: Collect build metadata
+        run: |
+          echo "BAKASU_SHA=$(git -C kernel/KernelSU rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "BAKASU_SUBJECT=$(git -C kernel/KernelSU log -1 --format=%s)" >> "$GITHUB_ENV"
+          echo "ZIP_SHA256=$(sha256sum "${ZIP_NAME}" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$(sha256sum "${APK_NAME}" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "TAG=clover-bakasu-$(date -u +%Y%m%d-%H%M)-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
+      - name: Publish release
+        run: |
+          cat > release-notes.md <<EOF
+          ## clover (Mi Pad 4) 动态分区内核 — BakaSU + Droidspaces
+
+          **内核版本**: \`4.19.325-cip137-st21-SouthWest-NG-0.25.1-mmckb-BakaSU\`
+
+          | 上游 | Commit |
+          |------|--------|
+          | pix106/android_kernel_xiaomi_sdm660_southwest-ng | \`${KERNEL_SHA}\` — ${KERNEL_SUBJECT} |
+          | Baka-SU/BakaSU | \`${BAKASU_SHA}\` — ${BAKASU_SUBJECT} |
+
+          ### 特性
+          - BakaSU (KernelSU 下游, Manual Hook, 兼容非 GKI 4.19)
+          - Droidspaces 完整内核特性 (namespaces / seccomp / cgroups / overlayfs / veth / bridge / nftables / IPv6 NAT / macvlan / FUSE / TUN / ipset 等)
+          - 动态分区 (INITRAMFS_IGNORE_SKIP_FLAG)
+          - AnyKernel3 刷机包, 自动清理 Magisk ramdisk 残留
+
+          ### 刷入
+          A-only, \`/dev/block/bootdevice/by-name/boot\`, TWRP / 卡刷直接刷入 zip, 再安装配套 BakaSU 管理器 APK (arm64-v8a)。
+
+          ### 校验
+          - zip SHA256: \`${ZIP_SHA256}\`
+          - 管理器 APK: \`${APK_NAME}\`
+          - APK SHA256: \`${APK_SHA256}\`
+          EOF
+
+          gh release create "${TAG}" \
+            --title "clover BakaSU + Droidspaces (${GITHUB_RUN_NUMBER})" \
+            --notes-file release-notes.md \
+            "${ZIP_NAME}" "${APK_NAME}"
+          echo "已发布 Release: ${TAG}"

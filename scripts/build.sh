@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# One-shot build: pix106 sdm660 SouthWest-NG kernel + BakaSU + Droidspaces -> AnyKernel3 zip
+set -euo pipefail
+
+CI_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+KERNEL_DIR="${1:-${PWD}/kernel}"
+OUT_DIR="${2:-${PWD}/build-out}"
+ZIP_OUT="${3:-${PWD}/clover-SouthWest-NG-0.25.1-mmckb-BakaSU-dynamic-4.19.325-cip137.zip}"
+BAKASU_REPO="${BAKASU_REPO:-https://github.com/Baka-SU/BakaSU.git}"
+
+MAKE_ARGS=(
+  O="${OUT_DIR}"
+  ARCH=arm64
+  CC=clang-14
+  LD=ld.lld-14
+  AR=llvm-ar-14
+  NM=llvm-nm-14
+  STRIP=llvm-strip-14
+  OBJCOPY=llvm-objcopy-14
+  OBJDUMP=llvm-objdump-14
+  READELF=llvm-readelf-14
+  LLVM=1
+  LLVM_IAS=1
+)
+
+echo "==> [1/7] Integrating BakaSU (${BAKASU_REPO})"
+cd "${KERNEL_DIR}"
+if [ ! -d KernelSU/.git ]; then
+  git clone --filter=blob:none --sparse "${BAKASU_REPO}" KernelSU
+fi
+(
+  cd KernelSU
+  if [ -n "${BAKASU_REF:-}" ]; then
+    git checkout "${BAKASU_REF}"
+  fi
+  git sparse-checkout set kernel docs uapi
+)
+ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
+grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+echo "    BakaSU commit: $(git -C KernelSU rev-parse --short HEAD)"
+
+echo "==> [2/7] Applying Droidspaces cgroup patch"
+patch -p1 --forward -r - < "${CI_DIR}/patches/02.fix_restore_cgroup_file_prefix_handling.patch" || {
+  echo "    (patch already applied or skipped)"
+}
+
+echo "==> [3/7] Applying BakaSU Manual Hooks"
+python3 "${CI_DIR}/scripts/apply_bakasu_hooks.py" "${KERNEL_DIR}"
+
+echo "==> [4/7] Generating merged config"
+mkdir -p "${OUT_DIR}"
+make "${MAKE_ARGS[@]}" vendor/xiaomi/sdm660_defconfig >/dev/null
+scripts/kconfig/merge_config.sh -O "${OUT_DIR}" \
+  "${OUT_DIR}/.config" \
+  arch/arm64/configs/vendor/xiaomi/clover.config \
+  "${CI_DIR}/config/droidspaces.config" \
+  "${CI_DIR}/config/bakasu.config" >/dev/null
+make "${MAKE_ARGS[@]}" olddefconfig >/dev/null
+
+echo "==> [5/7] Building Image.gz-dtb"
+make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz-dtb
+
+echo "==> [6/7] Verifying embedded config & symbols"
+perl scripts/extract-ikconfig "${OUT_DIR}/arch/arm64/boot/Image" > "${OUT_DIR}/config-embedded-verified"
+for sym in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y CONFIG_KALLSYMS_ALL=y \
+           CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y CONFIG_MACH_XIAOMI_CLOVER=y \
+           CONFIG_NAMESPACES=y CONFIG_CGROUPS=y CONFIG_SECCOMP=y CONFIG_OVERLAY_FS=y; do
+  grep -q "^${sym}$" "${OUT_DIR}/config-embedded-verified" || { echo "MISSING ${sym}"; exit 1; }
+done
+for sym in ksu_handle_execveat ksu_handle_faccessat ksu_handle_stat ksu_handle_sys_reboot; do
+  grep -q " ${sym}$" "${OUT_DIR}/System.map" || { echo "MISSING symbol ${sym}"; exit 1; }
+done
+echo "    verification OK"
+
+echo "==> [7/7] Packaging AnyKernel3 zip"
+AK3="${OUT_DIR}/anykernel3"
+rm -rf "${AK3}"
+cp -a "${CI_DIR}/anykernel3" "${AK3}"
+cp "${OUT_DIR}/arch/arm64/boot/Image.gz-dtb" "${AK3}/Image.gz-dtb"
+chmod 755 "${AK3}/anykernel.sh" "${AK3}/tools/"*
+chmod 644 "${AK3}/Image.gz-dtb"
+( cd "${AK3}" && zip -r9 "${ZIP_OUT}" . -x "*.DS_Store" >/dev/null )
+unzip -t "${ZIP_OUT}" >/dev/null
+echo "    zip: ${ZIP_OUT}"
+sha256sum "${ZIP_OUT}"
