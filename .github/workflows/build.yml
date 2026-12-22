@@ -12,8 +12,8 @@ on:
         required: false
         default: ''
   schedule:
-    # 每 7 天 UTC 20:00 (北京时间 04:00) 自动触发一次
-    - cron: '0 20 */7 * *'
+    # 每天 UTC 20:00 (北京时间 04:00) 自动触发一次
+    - cron: '0 20 * * *'
 
 permissions:
   contents: write
