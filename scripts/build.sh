@@ -64,10 +64,14 @@ make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz-dtb
 echo "==> [6/7] Verifying embedded config & symbols"
 perl scripts/extract-ikconfig "${OUT_DIR}/arch/arm64/boot/Image" > "${OUT_DIR}/config-embedded-verified"
 for sym in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y CONFIG_KALLSYMS_ALL=y \
-           CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y CONFIG_MACH_XIAOMI_CLOVER=y \
+           CONFIG_MACH_XIAOMI_CLOVER=y \
            CONFIG_NAMESPACES=y CONFIG_CGROUPS=y CONFIG_SECCOMP=y CONFIG_OVERLAY_FS=y; do
   grep -q "^${sym}$" "${OUT_DIR}/config-embedded-verified" || { echo "MISSING ${sym}"; exit 1; }
 done
+# clover LineageOS 24 needs skip_initramfs to work (recovery-as-boot)
+if grep -q "^CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y$" "${OUT_DIR}/config-embedded-verified"; then
+  echo "ERROR: CONFIG_INITRAMFS_IGNORE_SKIP_FLAG must NOT be enabled on clover"; exit 1
+fi
 for sym in ksu_handle_execveat ksu_handle_faccessat ksu_handle_stat ksu_handle_sys_reboot; do
   grep -q " ${sym}$" "${OUT_DIR}/System.map" || { echo "MISSING symbol ${sym}"; exit 1; }
 done
