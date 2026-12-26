@@ -1,0 +1,11 @@
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -2939,7 +2939,7 @@
+ 	       int sibling_count_hint)
+ {
+ 	unsigned long flags;
+-	int cpu, success = 0;
++	int cpu = task_cpu(p), success = 0;
+ 
+ 	preempt_disable();
+ 	if (p == current) {

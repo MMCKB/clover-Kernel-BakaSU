@@ -53,6 +53,14 @@ grep -q 'char temp\[24\];' "${KERNEL_DIR}/drivers/input/touchscreen/gt9xx_zql601
   echo "ERROR: gt9xx ctp_vendor_info stack overflow fix not applied"; exit 1
 }
 
+echo "==> [2.6/7] Applying sched WALT try_to_wake_up uninit-cpu fix"
+patch -p1 --forward -r - < "${CI_DIR}/patches/04.fix_sched_walt_try_to_wake_up_uninit_cpu.patch" || {
+  echo "    (patch already applied or skipped)"
+}
+grep -q 'int cpu = task_cpu(p), success = 0;' "${KERNEL_DIR}/kernel/sched/core.c" || {
+  echo "ERROR: sched WALT uninit-cpu fix not applied"; exit 1
+}
+
 echo "==> [3/7] Applying BakaSU Manual Hooks"
 python3 "${CI_DIR}/scripts/apply_bakasu_hooks.py" "${KERNEL_DIR}"
 
@@ -72,6 +80,7 @@ make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz-dtb
 echo "==> [6/7] Verifying embedded config & symbols"
 perl scripts/extract-ikconfig "${OUT_DIR}/arch/arm64/boot/Image" > "${OUT_DIR}/config-embedded-verified"
 for sym in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y CONFIG_KALLSYMS_ALL=y \
+           CONFIG_INIT_STACK_ALL_ZERO=y \
            CONFIG_MACH_XIAOMI_CLOVER=y \
            CONFIG_NAMESPACES=y CONFIG_CGROUPS=y CONFIG_SECCOMP=y CONFIG_OVERLAY_FS=y; do
   grep -q "^${sym}$" "${OUT_DIR}/config-embedded-verified" || { echo "MISSING ${sym}"; exit 1; }
@@ -79,6 +88,9 @@ done
 # clover LineageOS 24 needs skip_initramfs to work (recovery-as-boot)
 if grep -q "^CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y$" "${OUT_DIR}/config-embedded-verified"; then
   echo "ERROR: CONFIG_INITRAMFS_IGNORE_SKIP_FLAG must NOT be enabled on clover"; exit 1
+fi
+if grep -q "^CONFIG_INIT_STACK_NONE=y$" "${OUT_DIR}/config-embedded-verified"; then
+  echo "ERROR: CONFIG_INIT_STACK_NONE must NOT be enabled (need ALL_ZERO)"; exit 1
 fi
 for sym in ksu_handle_execveat ksu_handle_faccessat ksu_handle_stat ksu_handle_sys_reboot; do
   grep -q " ${sym}$" "${OUT_DIR}/System.map" || { echo "MISSING symbol ${sym}"; exit 1; }
