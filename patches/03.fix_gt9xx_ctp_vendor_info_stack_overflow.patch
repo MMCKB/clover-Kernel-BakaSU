@@ -1,0 +1,23 @@
+--- a/drivers/input/touchscreen/gt9xx_zql6019/gt9xx.c
++++ b/drivers/input/touchscreen/gt9xx_zql6019/gt9xx.c
+@@ -1432,7 +1432,7 @@
+ 
+ static void ctp_vendor_info(struct i2c_client *client, struct goodix_fw_info *gt_fw_info){
+ 	struct goodix_fw_info *fw_info = gt_fw_info;
+-	char temp[10];
++	char temp[24];
+ 
+ 	if (fw_info->sensor_id == 0)
+ 		{
+@@ -1442,10 +1442,10 @@
+ 		{
+ 			strcpy(tp_info_summary,"[Vendor]xxx(TP) + xxx(LCD), [TP-IC]xxx,[FW]Ver");
+ 		}
+-		sprintf(temp,"%x,[CFG]Ver0x",fw_info->version);
++		snprintf(temp, sizeof(temp), "%x,[CFG]Ver0x", fw_info->version);
+ 		strcat(tp_info_summary,temp);
+ 
+-		sprintf(temp, "%x", cfgbuf[2]);
++		snprintf(temp, sizeof(temp), "%x", cfgbuf[2]);
+ 		strcat(tp_info_summary,temp);
+ 		strcat(tp_info_summary,"\0");

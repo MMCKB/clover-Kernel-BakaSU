@@ -45,6 +45,14 @@ patch -p1 --forward -r - < "${CI_DIR}/patches/02.fix_restore_cgroup_file_prefix_
   echo "    (patch already applied or skipped)"
 }
 
+echo "==> [2.5/7] Applying gt9xx ctp_vendor_info stack overflow fix"
+patch -p1 --forward -r - < "${CI_DIR}/patches/03.fix_gt9xx_ctp_vendor_info_stack_overflow.patch" || {
+  echo "    (patch already applied or skipped)"
+}
+grep -q 'char temp\[24\];' "${KERNEL_DIR}/drivers/input/touchscreen/gt9xx_zql6019/gt9xx.c" || {
+  echo "ERROR: gt9xx ctp_vendor_info stack overflow fix not applied"; exit 1
+}
+
 echo "==> [3/7] Applying BakaSU Manual Hooks"
 python3 "${CI_DIR}/scripts/apply_bakasu_hooks.py" "${KERNEL_DIR}"
 
